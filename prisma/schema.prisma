@@ -1,0 +1,350 @@
+// ============================================================
+// PARRISH HALO — Prisma schema
+// PHI fields are tagged with `/// PHI` for encryption-at-rest auditing.
+// AuditEvent is treated as append-only at the application layer.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------
+// Enums
+// ------------------------------------------------------------
+
+enum UserRole {
+  admin
+  compliance_officer
+  clinician
+  read_only
+}
+
+enum LCDCategory {
+  alzheimers_dementia
+  heart_failure
+  cancer
+  copd_lung
+  debility_ftt
+  stroke_cva
+  renal_disease
+  liver_disease
+  hiv_aids
+  als_neuromuscular
+}
+
+enum DocumentType {
+  cti
+  plan_of_care
+  nursing_assessment
+  aide_notes
+  social_work
+  spiritual_care
+  volunteer
+}
+
+enum ValidationPoint {
+  face_to_face
+  cti_present
+  plan_of_care
+  attending_physician
+  lcd_criteria
+  documentation_complete
+  billing_codes
+}
+
+enum ComplianceStatus {
+  compliant
+  at_risk
+  critical
+  pending
+}
+
+enum CertificationPeriod {
+  initial
+  recert_1
+  recert_2
+  recert_3_plus
+}
+
+enum LevelOfCare {
+  routine
+  continuous
+  respite
+  general_inpatient
+}
+
+enum PatientLifecycleStatus {
+  active
+  discharged
+  revoked
+  deceased
+}
+
+enum IssueSeverity {
+  critical
+  warning
+  info
+}
+
+enum IssueCategory {
+  improvement_language
+  contradiction
+  missing_element
+  lcd_gap
+  formatting
+}
+
+enum Recommendation {
+  submit
+  hold
+  review
+}
+
+enum EligibilityResult {
+  eligible
+  not_eligible
+  insufficient_data
+}
+
+enum ScoredBy {
+  ai
+  manual
+}
+
+// ------------------------------------------------------------
+// Core models
+// ------------------------------------------------------------
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users                 User[]
+  patients              Patient[]
+  documents             Document[]
+  documentScores        DocumentScore[]
+  preBillResults        PreBillResult[]
+  eligibilityScreenings EligibilityScreening[]
+  auditEvents           AuditEvent[]
+  alerts                Alert[]
+}
+
+model User {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  /// PHI — names may be considered PHI in audit context
+  name           String
+  passwordHash   String
+  role           UserRole @default(read_only)
+  organizationId String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  auditEvents  AuditEvent[]
+
+  @@index([organizationId])
+}
+
+model Patient {
+  id                  String                 @id @default(cuid())
+  /// PHI
+  firstName           String
+  /// PHI
+  lastName            String
+  /// PHI
+  dateOfBirth         DateTime
+  admissionDate       DateTime
+  lcdCategory         LCDCategory
+  icd10Primary        String
+  icd10Secondary      String[]
+  certificationPeriod CertificationPeriod
+  certStartDate       DateTime
+  certEndDate         DateTime
+  attendingPhysician  String
+  hospicePhysician    String
+  levelOfCare         LevelOfCare            @default(routine)
+  status              PatientLifecycleStatus @default(active)
+  complianceStatus    ComplianceStatus       @default(pending)
+  cdiComposite        Int                    @default(0)
+  preBillScore        Int                    @default(0)
+  organizationId      String
+  /// Soft-delete sentinel. Queries should filter `deletedAt: null`.
+  deletedAt           DateTime?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  organization          Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  documents             Document[]
+  preBillResults        PreBillResult[]
+  eligibilityScreenings EligibilityScreening[]
+  alerts                Alert[]
+
+  @@index([organizationId, status])
+  @@index([organizationId, complianceStatus])
+}
+
+model Document {
+  id             String       @id @default(cuid())
+  patientId      String
+  documentType   DocumentType
+  /// Reference to file-storage fileId (encrypted at rest)
+  fileId         String?
+  filename       String?
+  organizationId String
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  patient      Patient         @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  scores       DocumentScore[]
+
+  @@index([patientId, documentType])
+  @@index([organizationId])
+}
+
+model DocumentScore {
+  id             String       @id @default(cuid())
+  documentId     String?
+  patientId      String
+  documentType   DocumentType
+  score          Int
+  maxScore       Int          @default(100)
+  scoredBy       ScoredBy     @default(ai)
+  scoredAt       DateTime     @default(now())
+  organizationId String
+
+  document     Document?       @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  issues       DocumentIssue[]
+
+  @@index([patientId, documentType])
+  @@index([organizationId])
+}
+
+model DocumentIssue {
+  id              String        @id @default(cuid())
+  documentScoreId String
+  severity        IssueSeverity
+  category        IssueCategory
+  description     String
+  location        String?
+  suggestion      String?
+  createdAt       DateTime      @default(now())
+
+  documentScore DocumentScore @relation(fields: [documentScoreId], references: [id], onDelete: Cascade)
+
+  @@index([documentScoreId])
+}
+
+model PreBillResult {
+  id             String         @id @default(cuid())
+  patientId      String
+  compositeScore Int
+  recommendation Recommendation
+  scrubbedAt     DateTime       @default(now())
+  organizationId String
+
+  patient           Patient            @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  organization      Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  validationResults ValidationResult[]
+
+  @@index([patientId])
+  @@index([organizationId])
+}
+
+model ValidationResult {
+  id              String          @id @default(cuid())
+  preBillResultId String
+  validationPoint ValidationPoint
+  passed          Boolean
+  score           Int
+  details         String
+  issues          String[]
+
+  preBillResult PreBillResult @relation(fields: [preBillResultId], references: [id], onDelete: Cascade)
+
+  @@index([preBillResultId])
+}
+
+model EligibilityScreening {
+  id                String            @id @default(cuid())
+  patientId         String?
+  lcdCategory       LCDCategory
+  /// Free-form clinical extraction from AI; structure depends on category.
+  extractedData     Json
+  eligibilityResult EligibilityResult
+  confidenceScore   Int
+  /// PHI — references uploaded referral file
+  referralFileId    String?
+  screenedAt        DateTime          @default(now())
+  organizationId    String
+
+  patient      Patient?               @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  organization Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  criteria     EligibilityCriterion[]
+
+  @@index([organizationId, lcdCategory])
+}
+
+model EligibilityCriterion {
+  id          String  @id @default(cuid())
+  screeningId String
+  criterion   String
+  met         Boolean
+  evidence    String?
+  notes       String?
+
+  screening EligibilityScreening @relation(fields: [screeningId], references: [id], onDelete: Cascade)
+
+  @@index([screeningId])
+}
+
+model Alert {
+  id             String        @id @default(cuid())
+  type           IssueSeverity
+  module         String
+  title          String
+  description    String
+  patientId      String?
+  acknowledged   Boolean       @default(false)
+  organizationId String
+  createdAt      DateTime      @default(now())
+
+  patient      Patient?     @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, acknowledged])
+}
+
+// ------------------------------------------------------------
+// Audit Log
+// Append-only. The application MUST NOT call update or delete on this table.
+// Consider adding a Postgres trigger to enforce in production.
+// ------------------------------------------------------------
+
+model AuditEvent {
+  id             String   @id @default(cuid())
+  userId         String?
+  action         String
+  resourceType   String
+  resourceId     String?
+  /// Free-form context: IP, user-agent, request path, AI usage stats, etc.
+  metadata       Json?
+  organizationId String
+  timestamp      DateTime @default(now())
+
+  user         User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, timestamp])
+  @@index([userId])
+  @@index([resourceType, resourceId])
+}
